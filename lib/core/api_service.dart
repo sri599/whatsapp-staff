@@ -85,6 +85,15 @@ class ApiService {
           .map((e) => AppUser.fromJson(e as Map))
           .toList();
 
+  Future<PageResult<AppUser>> usersPage({String? after, int limit = 50}) async {
+    final b = await _c.send('GET', '/api/admin/users',
+        query: _clean({'after': after, 'limit': limit}));
+    return PageResult(
+      _list(b).map((e) => AppUser.fromJson(e as Map)).toList(),
+      b['nextCursor']?.toString(),
+    );
+  }
+
   Future<AppUser> createUser({
     required String name,
     required String email,
@@ -151,14 +160,16 @@ class ApiService {
     );
   }
 
-  Future<List<Message>> messages(String conversationId,
-      {int limit = 50, DateTime? before}) async {
+  /// One page of messages (oldest first). Pass the previous [PageResult.nextCursor]
+  /// as [before] to load older messages.
+  Future<PageResult<Message>> messages(String conversationId,
+      {int limit = 50, String? before}) async {
     final b = await _c.send('GET', '/api/conversations/$conversationId/messages',
-        query: _clean({
-          'limit': limit,
-          'before': before?.toUtc().toIso8601String(),
-        }));
-    return _list(b).map((e) => Message.fromJson(e as Map)).toList();
+        query: _clean({'limit': limit, 'before': before}));
+    return PageResult(
+      _list(b).map((e) => Message.fromJson(e as Map)).toList(),
+      b['nextCursor']?.toString(),
+    );
   }
 
   Future<void> setConversationStatus(String id, String status) =>
@@ -261,4 +272,21 @@ class ApiService {
 
   Future<void> unregisterDevice(String deviceId) =>
       _c.send('DELETE', '/api/notifications/devices/$deviceId');
+
+  Future<List<PushDevice>> pushDevices() async =>
+      _list(await _c.send('GET', '/api/notifications/devices'))
+          .map((e) => PushDevice.fromJson(e as Map))
+          .toList();
+
+  Future<PushDevice> setDeviceEnabled(String deviceId, bool enabled) async =>
+      PushDevice.fromJson(_data(await _c.send(
+          'PATCH', '/api/notifications/devices/$deviceId',
+          data: {'enabled': enabled})));
+
+  // ───────────── Export (admin only) ─────────────
+  /// CSV bytes for [type] (all, users, contacts, saved-contacts,
+  /// conversations, messages). [userId] = one of the admin's own staff.
+  Future<List<int>> exportCsv({String type = 'all', String? userId}) =>
+      _c.download('/api/admin/exports',
+          query: _clean({'type': type, 'userId': userId}));
 }

@@ -9,7 +9,10 @@ import '../models/models.dart';
 import '../providers/auth_provider.dart';
 import '../widgets/common.dart';
 import 'config_form_screen.dart';
+import 'export_screen.dart';
 
+/// Admin: view / create / edit / deactivate the team's WhatsApp config and
+/// open CSV export. Staff: read-only status of the team's config.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
   @override
@@ -18,8 +21,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _svc = ApiService.instance;
-  List<WaConfig> _configs = [];
-  List<AppUser> _owners = [];
+  WaConfig? _cfg;
   bool _loading = true;
   String? _error;
 
@@ -37,35 +39,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     }
     try {
-      final isSuper = context.read<AuthProvider>().isSuper;
       final c = await _svc.whatsappConfigs();
-      final o = isSuper
-          ? (await _svc.users()).where((u) => u.role != 'staff').toList()
-          : <AppUser>[];
       if (mounted) {
         setState(() {
-          _configs = c;
-          _owners = o;
+          _cfg = c.isEmpty ? null : c.first;
           _loading = false;
+          _error = null;
         });
       }
     } on ApiException catch (e) {
       if (mounted) {
         setState(() {
-          _error = e.message;
+          if (!silent || _cfg == null) _error = e.message;
           _loading = false;
         });
       }
     }
   }
 
-  Future<void> _edit(WaConfig? existing, {String? ownerId, String? ownerName}) async {
+  Future<void> _edit() async {
     final changed = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(
-        builder: (_) => ConfigFormScreen(
-            existing: existing, ownerId: ownerId, ownerName: ownerName),
-      ),
+      MaterialPageRoute(builder: (_) => ConfigFormScreen(existing: _cfg)),
     );
     if (changed == true) _load(silent: true);
   }
@@ -73,6 +68,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final me = context.watch<AuthProvider>();
+    final cfg = _cfg;
     return Scaffold(
       appBar: AppBar(title: Text('WhatsApp Settings', style: AppFonts.h1())),
       body: _loading
@@ -87,95 +83,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: ListView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-                        children: me.isSuper ? _superBody() : _teamBody(me),
+                        children: [
+                          if (cfg == null)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 40),
+                              child: EmptyState(
+                                me.isAdmin
+                                    ? 'WhatsApp is not configured yet.'
+                                    : 'WhatsApp is not configured yet.\nAsk your team admin to set it up.',
+                                icon: Icons.settings_outlined,
+                              ),
+                            )
+                          else ...[
+                            if (!cfg.isActive)
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 14),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.warning.withValues(alpha: 0.1),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Row(children: [
+                                  const Icon(Icons.warning_amber_rounded,
+                                      color: AppColors.warning, size: 20),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'The integration is inactive. Sending and receiving are paused.',
+                                      style: AppFonts.body(color: AppColors.textDark),
+                                    ),
+                                  ),
+                                ]),
+                              ),
+                            ConfigCard(cfg),
+                          ],
+                          const SizedBox(height: 20),
+                          if (me.isAdmin) ...[
+                            PrimaryButton(
+                              label: cfg == null ? 'Set Up WhatsApp' : 'Edit Configuration',
+                              icon: Icons.edit_rounded,
+                              onPressed: _edit,
+                            ),
+                            const SizedBox(height: 16),
+                            Card(
+                              child: ListTile(
+                                contentPadding:
+                                    const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                                leading: Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.card,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(Icons.download_rounded,
+                                      color: AppColors.green800, size: 20),
+                                ),
+                                title: Text('Export data (CSV)', style: AppFonts.bodyMedium()),
+                                subtitle: Text('Team or staff reports',
+                                    style: AppFonts.caption(color: AppColors.textMuted)),
+                                trailing: const Icon(Icons.chevron_right_rounded),
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const ExportScreen()),
+                                ),
+                              ),
+                            ),
+                          ] else
+                            Text(
+                              'Only your team admin can change these settings.',
+                              textAlign: TextAlign.center,
+                              style: AppFonts.sub(color: AppColors.textMuted),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
     );
-  }
-
-  List<Widget> _teamBody(AuthProvider me) {
-    final cfg = _configs.isEmpty ? null : _configs.first;
-    return [
-      if (cfg == null)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 40),
-          child: EmptyState(
-            'WhatsApp is not configured yet.',
-            icon: Icons.settings_outlined,
-          ),
-        )
-      else
-        ConfigCard(cfg),
-      const SizedBox(height: 20),
-      if (me.isAdmin)
-        PrimaryButton(
-          label: cfg == null ? 'Set Up WhatsApp' : 'Edit Configuration',
-          icon: Icons.edit_rounded,
-          onPressed: () => _edit(cfg),
-        )
-      else
-        Text(
-          'Only your team admin can change these settings.',
-          textAlign: TextAlign.center,
-          style: AppFonts.sub(color: AppColors.textMuted),
-        ),
-    ];
-  }
-
-  List<Widget> _superBody() {
-    if (_owners.isEmpty) {
-      return [const EmptyState('No admins yet. Create an admin in Users first.')];
-    }
-    return [
-      for (final o in _owners)
-        Builder(builder: (_) {
-          final cfg = _configs.where((c) => c.ownerId == o.id).firstOrNull;
-          return Card(
-            margin: const EdgeInsets.only(bottom: 16),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    Avatar(o.name, radius: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        o.name,
-                        style: AppFonts.h3(color: AppColors.textDark),
-                      ),
-                    ),
-                    RolePill(o.role),
-                  ]),
-                  const SizedBox(height: 14),
-                  if (cfg == null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(
-                        'Not configured',
-                        style: AppFonts.sub(color: AppColors.textMuted),
-                      ),
-                    )
-                  else
-                    ConfigCard(cfg, bare: true),
-                  const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: () => _edit(cfg, ownerId: o.id, ownerName: o.name),
-                      icon: Icon(cfg == null ? Icons.add_rounded : Icons.edit_rounded, size: 18),
-                      label: Text(cfg == null ? 'Set Up' : 'Edit'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }),
-    ];
   }
 }
 
@@ -203,17 +187,18 @@ class ConfigCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
+      Wrap(spacing: 8, runSpacing: 6, children: [
         Pill(
           c.isActive ? 'Active' : 'Inactive',
           color: c.isActive ? AppColors.success : AppColors.danger,
           bg: c.isActive ? AppColors.green100 : AppColors.danger.withValues(alpha: 0.1),
         ),
-        const SizedBox(width: 8),
         Pill(
           c.credentialsConfigured ? 'Credentials saved' : 'No credentials',
           color: c.credentialsConfigured ? AppColors.green800 : AppColors.warning,
-          bg: c.credentialsConfigured ? AppColors.green200 : AppColors.warning.withValues(alpha: 0.1),
+          bg: c.credentialsConfigured
+              ? AppColors.green200
+              : AppColors.warning.withValues(alpha: 0.1),
         ),
       ]),
       const SizedBox(height: 12),
@@ -224,8 +209,6 @@ class ConfigCard extends StatelessWidget {
       if (c.updatedAt != null)
         _row('Updated', DateFormat('d MMM y, h:mm a').format(c.updatedAt!)),
     ]);
-    return bare
-        ? body
-        : Card(child: Padding(padding: const EdgeInsets.all(18), child: body));
+    return bare ? body : Card(child: Padding(padding: const EdgeInsets.all(18), child: body));
   }
 }

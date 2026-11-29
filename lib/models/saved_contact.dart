@@ -14,6 +14,9 @@ class SavedContact {
   final String phoneNumber;
   final DateTime? updatedAt;
 
+  /// True when the backend hid the number (staff without phone visibility).
+  bool get phoneHidden => phoneNumber.isEmpty;
+
   factory SavedContact.fromJson(Map j) {
     final u = j['userId'];
     return SavedContact(

@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../core/api_client.dart';
 import '../core/api_service.dart';
+import '../core/push_notifications.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../widgets/common.dart';
@@ -18,30 +20,50 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   static const _page = 50;
   final _svc = ApiService.instance;
   final _text = TextEditingController();
   late Conversation _conv = widget.conversation;
   List<Message> _msgs = [];
-  bool _loading = true, _hasMore = false, _loadingOlder = false, _sending = false;
+
+  /// Older-page cursor per conversation id (null = no older messages).
+  final Map<String, String?> _cursors = {};
+  bool _loading = true, _loadingOlder = false, _sending = false, _active = true;
   String? _error;
   PlatformFile? _file;
   Timer? _timer;
+  StreamSubscription<Map<String, dynamic>>? _push;
+
+  List<String> get _ids => _conv.allIds.isNotEmpty ? _conv.allIds : [_conv.id];
+  bool get _hasMore => _cursors.values.any((c) => c != null);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
     // No realtime endpoint on the backend: poll for new messages/status.
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) => _poll());
+    _timer = Timer.periodic(const Duration(seconds: 8), (_) => _poll());
+    _push = PushNotifications.instance.events.listen((d) {
+      final id = d['conversationId']?.toString();
+      if (id != null && _ids.contains(id)) _poll(force: true);
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _push?.cancel();
     _text.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _active = state == AppLifecycleState.resumed;
+    if (_active) _poll(force: true);
   }
 
   void _merge(List<Message> fresh) {
@@ -52,17 +74,26 @@ class _ChatScreenState extends State<ChatScreen> {
     _msgs = map.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
   }
 
-  Future<List<Message>> _fetchMessages({int limit = 50, DateTime? before}) async {
-    final ids = _conv.allIds.isNotEmpty ? _conv.allIds : [_conv.id];
-    List<Message> all = [];
-    for (final id in ids) {
+  /// Fetches a page for every conversation id this chat covers (the same
+  /// customer can have several conversations) and merges them.
+  Future<List<Message>> _fetch({bool older = false, bool setCursors = false}) async {
+    final out = <Message>[];
+    Object? firstError;
+    var ok = 0;
+    for (final id in _ids) {
+      if (older && _cursors[id] == null) continue;
       try {
-        final l = await _svc.messages(id, limit: limit, before: before);
-        all.addAll(l);
-      } catch (_) {}
+        final p = await _svc.messages(id,
+            limit: _page, before: older ? _cursors[id] : null);
+        out.addAll(p.items);
+        if (older || setCursors) _cursors[id] = p.nextCursor;
+        ok++;
+      } catch (e) {
+        firstError ??= e;
+      }
     }
-    final map = {for (final m in all) m.id: m};
-    return map.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    if (ok == 0 && firstError != null) throw firstError;
+    return out;
   }
 
   Future<void> _load() async {
@@ -71,11 +102,12 @@ class _ChatScreenState extends State<ChatScreen> {
       _error = null;
     });
     try {
-      final l = await _fetchMessages(limit: _page);
+      _cursors.clear();
+      final l = await _fetch(setCursors: true);
       if (!mounted) return;
       setState(() {
-        _msgs = l;
-        _hasMore = l.length >= _page;
+        _msgs = [];
+        _merge(l);
         _loading = false;
       });
     } on ApiException catch (e) {
@@ -85,13 +117,21 @@ class _ChatScreenState extends State<ChatScreen> {
           _loading = false;
         });
       }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = 'Something went wrong, try again';
+          _loading = false;
+        });
+      }
     }
   }
 
-  Future<void> _poll() async {
-    if (_loading || _sending || !mounted) return;
+  Future<void> _poll({bool force = false}) async {
+    if (_loading || !mounted || !_active) return;
+    if (_sending && !force) return;
     try {
-      final l = await _fetchMessages(limit: _page);
+      final l = await _fetch();
       if (mounted) setState(() => _merge(l));
     } catch (_) {}
   }
@@ -100,14 +140,13 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_msgs.isEmpty || _loadingOlder) return;
     setState(() => _loadingOlder = true);
     try {
-      final l = await _fetchMessages(limit: _page, before: _msgs.first.createdAt);
+      final l = await _fetch(older: true);
       if (!mounted) return;
-      setState(() {
-        _merge(l);
-        _hasMore = l.length >= _page;
-      });
+      setState(() => _merge(l));
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message, error: true);
+    } catch (_) {
+      if (mounted) toast(context, 'Could not load older messages', error: true);
     } finally {
       if (mounted) setState(() => _loadingOlder = false);
     }
@@ -125,28 +164,36 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() => _file = f);
   }
 
-  Future<void> _send() async {
-    final t = _text.text.trim();
-    if ((t.isEmpty && _file == null) || _sending) return;
+  Future<bool> _deliver({String? text, PlatformFile? file}) async {
     setState(() => _sending = true);
     try {
       final m = await _svc.sendMessage(
         conversationId: _conv.id,
-        text: t.isEmpty ? null : t,
-        filePath: _file?.path,
-        fileName: _file?.name,
+        text: text,
+        filePath: file?.path,
+        fileName: file?.name,
       );
-      _text.clear();
-      _file = null;
       if (m != null) {
-        _merge([m]);
+        if (mounted) setState(() => _merge([m]));
       } else {
-        await _poll();
+        await _poll(force: true);
       }
+      return true;
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message, error: true);
+      return false;
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _send() async {
+    final t = _text.text.trim();
+    if ((t.isEmpty && _file == null) || _sending) return;
+    final ok = await _deliver(text: t.isEmpty ? null : t, file: _file);
+    if (ok && mounted) {
+      _text.clear();
+      setState(() => _file = null);
     }
   }
 
@@ -163,15 +210,70 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _toggleStatus() async {
     final next = _conv.isOpen ? 'closed' : 'open';
     try {
-      await _svc.setConversationStatus(_conv.id, next);
+      for (final id in _ids) {
+        await _svc.setConversationStatus(id, next);
+      }
       if (mounted) {
         setState(() => _conv = _conv.copyWith(status: next));
-        toast(context,
-            next == 'closed' ? 'Conversation closed' : 'Conversation reopened');
+        toast(context, next == 'closed' ? 'Conversation closed' : 'Conversation reopened');
       }
     } on ApiException catch (e) {
       if (mounted) toast(context, e.message, error: true);
     }
+  }
+
+  void _actions(Message m) {
+    final text = (m.text ?? '').trim();
+    if (text.isEmpty) return;
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.copy_rounded),
+            title: const Text('Copy text'),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: text));
+              Navigator.pop(sheet);
+              toast(context, 'Copied');
+            },
+          ),
+          if (m.isOut && m.status == 'failed' && !m.isMedia)
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text('Send again'),
+              onTap: () {
+                Navigator.pop(sheet);
+                _deliver(text: text);
+              },
+            ),
+        ]),
+      ),
+    );
+  }
+
+  List<Object> _items() {
+    final out = <Object>[];
+    DateTime? last;
+    for (final m in _msgs) {
+      final d = DateTime(m.createdAt.year, m.createdAt.month, m.createdAt.day);
+      if (last == null || d != last) {
+        out.add(d);
+        last = d;
+      }
+      out.add(m);
+    }
+    return out;
+  }
+
+  String _dayLabel(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final diff = today.difference(d).inDays;
+    if (diff == 0) return 'Today';
+    if (diff == 1) return 'Yesterday';
+    return DateFormat('d MMM y').format(d);
   }
 
   @override
@@ -214,21 +316,39 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert_rounded),
-            onSelected: (_) => _toggleStatus(),
+            onSelected: (v) {
+              if (v == 'toggle') _toggleStatus();
+              if (v == 'info') _contactInfo();
+              if (v == 'refresh') _load();
+            },
             itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'info',
+                child: Row(children: [
+                  Icon(Icons.info_outline_rounded, size: 18, color: AppColors.textDark),
+                  SizedBox(width: 10),
+                  Text('Contact info'),
+                ]),
+              ),
+              const PopupMenuItem(
+                value: 'refresh',
+                child: Row(children: [
+                  Icon(Icons.refresh_rounded, size: 18, color: AppColors.textDark),
+                  SizedBox(width: 10),
+                  Text('Refresh'),
+                ]),
+              ),
               PopupMenuItem(
                 value: 'toggle',
-                child: Row(
-                  children: [
-                    Icon(
-                      _conv.isOpen ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
-                      size: 18,
-                      color: AppColors.textDark,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(_conv.isOpen ? 'Close conversation' : 'Reopen conversation'),
-                  ],
-                ),
+                child: Row(children: [
+                  Icon(
+                    _conv.isOpen ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
+                    size: 18,
+                    color: AppColors.textDark,
+                  ),
+                  const SizedBox(width: 10),
+                  Text(_conv.isOpen ? 'Close conversation' : 'Reopen conversation'),
+                ]),
               ),
             ],
           ),
@@ -240,17 +360,26 @@ class _ChatScreenState extends State<ChatScreen> {
             width: double.infinity,
             color: AppColors.surfaceVariant,
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.lock_rounded, size: 14, color: AppColors.textMuted),
-                const SizedBox(width: 6),
-                Text(
-                  'Conversation closed',
-                  style: AppFonts.caption(color: AppColors.textMuted).copyWith(fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
+            child: Column(children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.lock_rounded, size: 14, color: AppColors.textMuted),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Conversation closed',
+                    style: AppFonts.caption(color: AppColors.textMuted)
+                        .copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Sending a message starts a new open conversation.',
+                textAlign: TextAlign.center,
+                style: AppFonts.caption(color: AppColors.textMuted),
+              ),
+            ]),
           ),
         if (_conv.saved == null && _conv.contact?.phoneNumber != null)
           NotInContactsBar(phone: _conv.contact!.phoneNumber!, onAdd: _addContact),
@@ -266,12 +395,14 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_msgs.isEmpty) {
       return const EmptyState('No messages yet.', icon: Icons.chat_bubble_outline_rounded);
     }
+    final items = _items();
+    final more = _hasMore;
     return ListView.builder(
       reverse: true,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      itemCount: _msgs.length + (_hasMore ? 1 : 0),
+      itemCount: items.length + (more ? 1 : 0),
       itemBuilder: (_, i) {
-        if (i == _msgs.length) {
+        if (i == items.length) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(8),
@@ -289,7 +420,27 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           );
         }
-        return _Bubble(_msgs[_msgs.length - 1 - i]);
+        final it = items[items.length - 1 - i];
+        if (it is DateTime) {
+          return Center(
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceVariant,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(_dayLabel(it),
+                  style: AppFonts.caption(color: AppColors.textMuted)
+                      .copyWith(fontWeight: FontWeight.w600)),
+            ),
+          );
+        }
+        final m = it as Message;
+        return GestureDetector(
+          onLongPress: () => _actions(m),
+          child: _Bubble(m),
+        );
       },
     );
   }
@@ -311,7 +462,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 padding: const EdgeInsets.only(left: 8, bottom: 8),
                 child: Chip(
                   avatar: const Icon(Icons.attach_file_rounded, size: 16, color: AppColors.green800),
-                  label: Text(_file!.name, overflow: TextOverflow.ellipsis, style: AppFonts.caption(color: AppColors.textDark)),
+                  label: Text(_file!.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppFonts.caption(color: AppColors.textDark)),
                   deleteIcon: const Icon(Icons.close_rounded, size: 16),
                   onDeleted: () => setState(() => _file = null),
                   backgroundColor: AppColors.green100,

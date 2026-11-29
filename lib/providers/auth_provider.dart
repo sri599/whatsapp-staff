@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
@@ -11,11 +13,15 @@ enum AuthStatus { loading, signedOut, signedIn }
 class AuthProvider extends ChangeNotifier {
   AuthProvider(this.allowedRoles) {
     ApiClient.onSessionExpired = _expired;
+    _sub = PushNotifications.instance.events.listen((d) {
+      if (d['type'] == 'user_account_changed') refreshUser();
+    });
   }
 
   final Set<String> allowedRoles;
   final _svc = ApiService.instance;
   final _client = ApiClient.instance;
+  StreamSubscription<Map<String, dynamic>>? _sub;
 
   AuthStatus status = AuthStatus.loading;
   AppUser? user;
@@ -25,6 +31,16 @@ class AuthProvider extends ChangeNotifier {
   bool get isAdmin => user?.isAdmin ?? false;
   bool get isStaff => user?.isStaff ?? false;
   bool get canSeePhones => !isStaff || (user?.canViewCustomerPhone ?? false);
+
+  /// Staff whose admin is missing: a super admin must assign them first.
+  bool get isUnassigned =>
+      isStaff && (user?.adminId == null || user!.adminId!.isEmpty);
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
 
   Future<void> init() async {
     try {
@@ -38,6 +54,7 @@ class AuthProvider extends ChangeNotifier {
         if (!allowedRoles.contains(u.role)) {
           await _client.tokens.clearSession();
           status = AuthStatus.signedOut;
+          notice = _wrongApp(u);
           return;
         }
         user = u;
@@ -52,6 +69,10 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  String _wrongApp(AppUser u) => u.isSuper
+      ? 'Super admin accounts must use the Super Admin app.'
+      : 'This account type cannot sign in to this app.';
+
   Future<void> login(String email, String password) async {
     notice = null;
     await _svc.login(email, password);
@@ -61,17 +82,32 @@ class AuthProvider extends ChangeNotifier {
         await _svc.logout();
       } catch (_) {}
       await _client.tokens.clearSession();
-      throw ApiException(
-        message: u.isSuper
-            ? 'Super admin accounts must use the Super Admin app.'
-            : 'This app is for super admin accounts only.',
-        statusCode: 403,
-      );
+      throw ApiException(message: _wrongApp(u), statusCode: 403);
     }
     user = u;
     status = AuthStatus.signedIn;
     PushNotifications.instance.register();
     notifyListeners();
+  }
+
+  /// Re-reads the account (phone visibility, assignment, role can change while
+  /// the app is open). A 401 is handled by the API client (session expired).
+  Future<void> refreshUser() async {
+    if (status != AuthStatus.signedIn) return;
+    try {
+      final u = await _svc.me();
+      if (!allowedRoles.contains(u.role)) {
+        notice = _wrongApp(u);
+        await logout();
+        notice = _wrongApp(u);
+        notifyListeners();
+        return;
+      }
+      final phoneChanged = user?.canViewCustomerPhone != u.canViewCustomerPhone;
+      user = u;
+      notifyListeners();
+      if (phoneChanged) SavedContactsStore.instance.load(u);
+    } on ApiException catch (_) {}
   }
 
   Future<void> logout() async {

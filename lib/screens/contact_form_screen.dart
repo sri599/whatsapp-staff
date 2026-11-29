@@ -44,6 +44,10 @@ class _ContactFormScreenState extends State<ContactFormScreen> {
 
   bool get _edit => widget.existing != null;
 
+  /// Staff without phone visibility only ever get the name back, so only the
+  /// name can be edited.
+  bool get _phoneHidden => _edit && widget.existing!.phoneHidden;
+
   @override
   void initState() {
     super.initState();
@@ -87,9 +91,11 @@ class _ContactFormScreenState extends State<ContactFormScreen> {
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     final name = _name.text.trim();
-    final phone = PhoneUtils.normalize(_phone.text)!;
+    final String? phone =
+        _phoneHidden ? null : PhoneUtils.normalize(_phone.text);
+    if (!_phoneHidden && phone == null) return;
     final e = widget.existing;
-    if (e != null && name == e.name && phone == e.phoneNumber) {
+    if (e != null && name == e.name && (phone == null || phone == e.phoneNumber)) {
       Navigator.pop(context, e);
       return;
     }
@@ -98,9 +104,9 @@ class _ContactFormScreenState extends State<ContactFormScreen> {
       final SavedContact r = e != null
           ? await _svc.updateSavedContact(e.id,
               name: name != e.name ? name : null,
-              phoneNumber: phone != e.phoneNumber ? phone : null)
+              phoneNumber: (phone != null && phone != e.phoneNumber) ? phone : null)
           : await _svc.createSavedContact(
-              name: name, phoneNumber: phone, userId: _owner);
+              name: name, phoneNumber: phone!, userId: _owner);
       if (mounted) Navigator.pop(context, r);
     } on ApiException catch (err) {
       if (mounted) {
@@ -158,6 +164,15 @@ class _ContactFormScreenState extends State<ContactFormScreen> {
                 onChanged: (_) => setState(() {}),
                 validator: (v) => (v ?? '').trim().isEmpty ? 'Enter a name' : null,
               ),
+              if (_phoneHidden)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14, left: 4),
+                  child: Text(
+                    'The phone number is hidden for your account. You can only rename this contact.',
+                    style: AppFonts.caption(color: AppColors.textMuted),
+                  ),
+                )
+              else ...[
               _label('Phone Number'),
               TextFormField(
                 controller: _phone,
@@ -216,6 +231,7 @@ class _ContactFormScreenState extends State<ContactFormScreen> {
                     minimumSize: const Size.fromHeight(48),
                   ),
                 ),
+              ],
               ],
               if (!_edit && auth.isSuper && owners.isNotEmpty) ...[
                 _label('Save To'),

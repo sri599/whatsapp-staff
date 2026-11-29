@@ -5,6 +5,7 @@ import '../core/app_config.dart';
 import '../core/theme.dart';
 import '../providers/auth_provider.dart';
 import '../widgets/common.dart';
+import 'notification_settings_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -76,6 +77,29 @@ class ProfileScreen extends StatelessWidget {
                     ],
                     tile(Icons.dns_rounded, 'Server API URL', AppConfig.apiBaseUrl),
                   ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  leading: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.card,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.notifications_none_rounded,
+                        color: AppColors.green800, size: 20),
+                  ),
+                  title: Text('Push notifications', style: AppFonts.bodyMedium()),
+                  subtitle: Text('Manage notifications on your devices',
+                      style: AppFonts.caption(color: AppColors.textMuted)),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const NotificationSettingsScreen()),
+                  ),
                 ),
               ),
               const SizedBox(height: 32),

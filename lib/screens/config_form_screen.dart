@@ -46,6 +46,10 @@ class _ConfigFormScreenState extends State<ConfigFormScreen> {
 
   String? _req(String? v) => (v == null || v.trim().isEmpty) ? 'Required' : null;
   String? _secretReq(String? v) => _hasSaved ? null : _req(v);
+  String? _graphV(String? v) =>
+      RegExp(r'^v?\d+\.\d+$').hasMatch((v ?? '').trim())
+          ? null
+          : 'Use a version like v23.0';
 
   Map<String, dynamic> get _targetUser {
     final auth = context.read<AuthProvider>();
@@ -186,7 +190,7 @@ class _ConfigFormScreenState extends State<ConfigFormScreen> {
                 _field('Webhook Verify Token', 'Enter Verify Token', _verify, v: _secretReq, secret: true),
                 _field('Business Account ID', 'Enter WhatsApp Business Account ID', _bizId),
                 _field('Phone Number ID', 'Enter WhatsApp Phone Number ID', _phoneId),
-                _field('Graph API Version', 'e.g. v23.0', _graph),
+                _field('Graph API Version', 'e.g. v23.0', _graph, v: _graphV),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text('Integration Active', style: AppFonts.bodyMedium()),

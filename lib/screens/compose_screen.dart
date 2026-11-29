@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
 import '../core/api_service.dart';
+import '../core/contact_utils.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../providers/auth_provider.dart';
@@ -50,12 +51,18 @@ class _ComposeScreenState extends State<ComposeScreen> {
     super.dispose();
   }
 
-  List<String> _parseNumbers() => _numbers.text
-      .split(RegExp(r'[\s,;]+'))
-      .map((e) => e.replaceAll('+', '').trim())
-      .where((e) => e.isNotEmpty)
-      .toSet()
-      .toList();
+  /// Numbers may be separated by commas, semicolons or new lines, so spaces
+  /// inside a number ("+91 98765 43210") are fine. 10-digit numbers get +91.
+  List<String> _parseNumbers() {
+    final out = <String>{};
+    for (final part in _numbers.text.split(RegExp(r'[,;\n]+'))) {
+      final t = part.trim();
+      if (t.isEmpty) continue;
+      final n = PhoneUtils.normalize(t) ?? t.replaceAll(RegExp(r'\D'), '');
+      if (n.isNotEmpty) out.add(n);
+    }
+    return out.toList();
+  }
 
   Future<void> _pickContacts() async {
     final r = await Navigator.push<List<String>>(
@@ -150,7 +157,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
               Text('${r.sent} sent, ${r.failed} failed', style: AppFonts.bodyMedium()),
               ...r.results.where((e) => !e.success).map((e) => Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text('• ${e.target}: ${e.error ?? 'Failed'}',
+                child: Text('• ${_byNumbers ? e.target : 'A conversation'}: ${e.error ?? 'Failed'}',
                     style: AppFonts.body(color: AppColors.danger)),
               )),
               const SizedBox(height: 12),
@@ -224,7 +231,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   keyboardType: TextInputType.multiline,
                   onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
-                    hintText: 'Enter numbers with country code (max 100)\ne.g. 15551234567, 15557654321',
+                    hintText: 'Numbers with country code (max 100)\nSeparate with commas or new lines',
                     prefixIcon: Icon(Icons.phone_outlined, size: 20),
                   ),
                 ),

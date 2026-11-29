@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -182,6 +184,40 @@ class ApiClient {
       );
       return _body(res);
     } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  /// Raw bytes download (CSV export). Throws [ApiException].
+  Future<List<int>> download(String path, {Map<String, dynamic>? query}) async {
+    try {
+      final res = await _dio.get<List<int>>(
+        path,
+        queryParameters: query,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: {'Accept': 'text/csv'},
+          receiveTimeout: const Duration(minutes: 5),
+        ),
+      );
+      return res.data ?? <int>[];
+    } on DioException catch (e) {
+      final raw = e.response?.data;
+      if (raw is List<int>) {
+        Object? decoded;
+        try {
+          decoded = jsonDecode(utf8.decode(raw));
+        } catch (_) {}
+        if (decoded is Map) {
+          final body = Map<String, dynamic>.from(decoded);
+          throw ApiException(
+            message: (body['message'] ?? 'Something went wrong, try again').toString(),
+            code: 'SERVER_ERROR',
+            statusCode: e.response?.statusCode,
+            body: body,
+          );
+        }
+      }
       throw ApiException.fromDio(e);
     }
   }

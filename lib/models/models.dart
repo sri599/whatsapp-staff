@@ -66,7 +66,7 @@ class Contact {
     for (final v in [name, profileName, phoneNumber]) {
       if (v != null && v.trim().isNotEmpty) return v;
     }
-    return 'Customer';
+    return 'Unknown contact';
   }
 
   Contact copyWith({String? name, bool clearName = false}) => Contact(
@@ -117,7 +117,7 @@ class Conversation {
     if (s != null && s.isNotEmpty) return s;
     final p = PhoneUtils.format(contact?.phoneNumber);
     if (p != null) return p;
-    return contact?.displayName ?? 'Customer';
+    return contact?.displayName ?? 'Unknown contact';
   }
 
   /// Saved: number under the name. Unsaved: "~ profile name" under the number.
@@ -248,5 +248,24 @@ class BulkResult {
                   _err(r['error']),
                 ))
             .toList(),
+      );
+}
+
+class PushDevice {
+  const PushDevice({
+    required this.id,
+    required this.platform,
+    required this.enabled,
+    this.lastRegisteredAt,
+  });
+  final String id, platform;
+  final bool enabled;
+  final DateTime? lastRegisteredAt;
+
+  factory PushDevice.fromJson(Map j) => PushDevice(
+        id: '${j['_id'] ?? j['id']}',
+        platform: '${j['platform'] ?? ''}',
+        enabled: j['enabled'] == true,
+        lastRegisteredAt: _dt(j['lastRegisteredAt']),
       );
 }

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../core/api_client.dart';
 import '../core/api_service.dart';
+import '../core/push_notifications.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import '../providers/auth_provider.dart';
@@ -20,7 +23,10 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   static const _maxBulk = 100;
   final _svc = ApiService.instance;
   final _scroll = ScrollController();
-  List<Conversation> _items = [];
+  List<Conversation> _items = [], _raw = [];
+  Timer? _poll;
+  StreamSubscription<Map<String, dynamic>>? _push;
+  late bool _lastCanSee;
   String? _cursor, _error, _status = 'open';
   bool _loading = true, _more = false, _selectMode = false;
   final _sel = <String>{};
@@ -48,11 +54,40 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
         _loadMore();
       }
     });
+    _lastCanSee = context.read<AuthProvider>().canSeePhones;
     _load();
+    // No realtime endpoint: refresh the head of the list periodically and
+    // whenever a push arrives while the app is open.
+    _poll = Timer.periodic(const Duration(seconds: 15), (_) => _refreshHead());
+    _push = PushNotifications.instance.events.listen((_) => _refreshHead());
+  }
+
+  /// Merges a fresh first page into what is already loaded (keeps paging).
+  Future<void> _refreshHead() async {
+    if (!mounted || _loading || _more || _selectMode) return;
+    try {
+      final p = await _svc.conversations(status: _status);
+      if (!mounted) return;
+      final map = {for (final c in _raw) c.id: c};
+      for (final c in p.items) {
+        map[c.id] = c;
+      }
+      final list = map.values
+          .where((c) => _status == null || c.status == _status)
+          .toList()
+        ..sort((a, b) => (b.lastMessageAt ?? DateTime(0))
+            .compareTo(a.lastMessageAt ?? DateTime(0)));
+      setState(() {
+        _raw = list;
+        _items = _groupConversations(list);
+      });
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _poll?.cancel();
+    _push?.cancel();
     _scroll.dispose();
     _q.dispose();
     super.dispose();
@@ -103,7 +138,8 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       final p = await _svc.conversations(status: _status);
       if (!mounted) return;
       setState(() {
-        _items = _groupConversations(p.items);
+        _raw = p.items;
+        _items = _groupConversations(_raw);
         _cursor = p.nextCursor;
         _loading = false;
       });
@@ -122,7 +158,8 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       final p = await _svc.conversations(status: _status, after: _cursor);
       if (!mounted) return;
       setState(() {
-        _items = _groupConversations([..._items, ...p.items]);
+        _raw = [..._raw, ...p.items];
+        _items = _groupConversations(_raw);
         _cursor = p.nextCursor;
       });
     } on ApiException catch (e) {
@@ -197,6 +234,13 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+    if (_lastCanSee != auth.canSeePhones) {
+      // Phone visibility changed (admin toggled it): reload with new privacy.
+      _lastCanSee = auth.canSeePhones;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _load(silent: true);
+      });
+    }
     final ids = _visible.map((c) => c.id);
     final allSel = ids.isNotEmpty && ids.every(_sel.contains);
     return PopScope(
