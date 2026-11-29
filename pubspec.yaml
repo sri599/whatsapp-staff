@@ -1,0 +1,37 @@
+name: whatsapp_team_inbox
+description: Team Inbox
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.7.0
+  flutter_secure_storage: ^9.2.2
+  google_fonts: ^6.2.1
+  provider: ^6.1.2
+  file_picker: ^10.3.10
+  intl: ^0.19.0
+  http_parser: ^4.1.0
+  mime: ^1.0.5
+  flutter_contacts: ^2.6.0
+  shared_preferences: ^2.5.6
+  firebase_core: ^3.10.0
+  firebase_messaging: ^15.2.0
+  flutter_local_notifications: ^18.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  flutter_native_splash: ^2.4.0
+flutter_native_splash:
+    color: "#F8FAF9"
+    android_12:
+      color: "#F8FAF9"
+
+flutter:
+  uses-material-design: true
